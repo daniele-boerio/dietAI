@@ -9,6 +9,7 @@ import json
 import pytest
 
 from app import config
+from app.routers import mcp as mcp_router
 from app.services import planner
 from tests.test_dettaglio_pasto import ModelloDiProva
 
@@ -81,9 +82,23 @@ def test_vale_per_l_amministratore_non_per_l_ospite(mcp, client, db):
 
 def test_oggi_e_settimana_come_le_rotte(mcp, client, diet):
     _, oggi = strumento(mcp, "oggi")
-    assert oggi == client.get(f"/api/tracking/day/{planner.today().isoformat()}").json()
+    rotta = client.get(f"/api/tracking/day/{planner.today().isoformat()}").json()
+    assert oggi == mcp_router._senza_null(rotta)
     _, settimana = strumento(mcp, "settimana")
-    assert settimana["id"] == client.get("/api/planning/weeks/current").json()["id"]
+    intera = client.get("/api/planning/weeks/current").json()
+    assert settimana["id"] == intera["id"]
+    pasto = settimana["days"][0]["meals"][0]
+    assert pasto["id"] == intera["days"][0]["meals"][0]["id"]
+    assert "date" not in pasto and "slot_name" in pasto and "target" in pasto
+    _, completa = strumento(mcp, "settimana", completo=True)
+    assert completa == mcp_router._senza_null(intera)
+    assert len(json.dumps(settimana)) < len(json.dumps(completa))
+
+
+def test_risposte_senza_null(mcp):
+    res = mcp("tools/call", {"name": "peso", "arguments": {}})
+    assert ": null" not in res.json()["result"]["content"][0]["text"]
+    assert ":null" not in res.json()["result"]["content"][0]["text"]
 
 
 def test_segna_seguito_e_pasti_consumati(mcp, client, diet, monkeypatch):
@@ -165,7 +180,7 @@ def test_sostituisci_un_pasto_gia_segnato(mcp, client, cena):
     assert dopo["recipe"]["title"] == "Panino col salame"
     assert dopo["recipe"]["id"] != prima["recipe"]["id"]
     assert dopo["is_followed"] is True
-    assert dopo == client.get(f"/api/planning/meals/{meal_id}").json()
+    assert dopo == mcp_router._senza_null(client.get(f"/api/planning/meals/{meal_id}").json())
     # La pizza resta nel ricettario (è una ricetta dell'utente).
     assert prima["recipe"]["id"] in {r["id"] for r in client.get("/api/recipes").json()["items"]}
 
@@ -193,7 +208,7 @@ def test_modifica_pasto_cambia_le_grammature(mcp, client, cena):
     mozzarella = next(i for i in dopo["recipe"]["ingredients"] if i["name"] == "mozzarella")
     assert mozzarella["quantity"] == 200
     assert dopo["is_followed"] is True
-    assert dopo == client.get(f"/api/planning/meals/{meal_id}").json()
+    assert dopo == mcp_router._senza_null(client.get(f"/api/planning/meals/{meal_id}").json())
 
 
 def test_modifica_pasto_vuoto_o_senza_niente(mcp, cena):
@@ -210,7 +225,7 @@ def test_svuota_pasto(mcp, client, cena):
     strumento(mcp, "ho_mangiato_questo", meal_id=meal_id, cosa="una pizza")
     errore, dopo = strumento(mcp, "svuota_pasto", meal_id=meal_id)
     assert not errore, dopo
-    assert dopo["recipe"] is None and dopo["is_followed"] is None
+    assert "recipe" not in dopo and "is_followed" not in dopo
 
 
 def test_niente_su_un_pasto_ancora_da_segnare(mcp, cena):

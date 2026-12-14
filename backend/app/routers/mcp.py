@@ -64,7 +64,8 @@ ISTRUZIONI = (
     "si è mangiato al posto del piatto previsto; `ho_mangiato_questo` riempie una casella vuota, "
     "`sostituisci_pasto` mette un piatto nuovo al posto di quello che c'è; `modifica_pasto` "
     "corregge ingredienti e grammature del piatto di un pasto; `svuota_pasto` lo toglie. "
-    "Quelli con l'AI (`ho_mangiato_*`, `sostituisci_pasto`, `rigenera_pasto`) usano il modello e costano."
+    "Quelli con l'AI (`ho_mangiato_*`, `sostituisci_pasto`, `rigenera_pasto`) usano il modello e costano. "
+    "Nelle risposte un campo che manca vale null (non si sa), mai 0."
 )
 
 
@@ -114,8 +115,47 @@ def t_home(db: Session, user: User, args: dict):
     return tracking_router.dashboard(user.id, db)
 
 
+# Nella settimana ogni pasto ripete il suo giorno e porta la ricetta intera: per una
+# settimana di 28 pasti sono decine di KB, quasi tutti doppioni. Per Claude basta
+# questo; `completo: true` dà la risposta della rotta così com'è.
+_PASTO_RIDOTTO = (
+    "id", "slot_name", "target", "self_managed", "generable", "servings", "is_skipped",
+    "is_recurring", "is_followed", "deviation_notes", "eaten_nutrition", "recipe",
+)
+_RICETTA_RIDOTTA = ("id", "title", "calories", "protein_g", "carbs_g", "fat_g")
+
+
+def _settimana_ridotta(week: dict) -> dict:
+    for giorno in week.get("days") or []:
+        pasti = []
+        for pasto in giorno.get("meals") or []:
+            ridotto = {k: pasto.get(k) for k in _PASTO_RIDOTTO}
+            if ridotto["servings"] == 1:
+                ridotto.pop("servings")
+            for k in ("self_managed", "generable", "is_skipped", "is_recurring"):
+                if ridotto.get(k) is False:
+                    ridotto.pop(k)
+            ricetta = ridotto.get("recipe")
+            if isinstance(ricetta, dict):
+                ridotto["recipe"] = {k: ricetta.get(k) for k in _RICETTA_RIDOTTA}
+            pasti.append(ridotto)
+        giorno["meals"] = pasti
+        giorno.pop("day_of_week", None)
+    return week
+
+
 def t_settimana(db: Session, user: User, args: dict):
-    return planning_router.get_week_by_date(_data(args, "data", planner.today()), user.id, db)
+    week = planning_router.get_week_by_date(_data(args, "data", planner.today()), user.id, db)
+    return week if _bool(args, "completo", False) else _settimana_ridotta(week)
+
+
+def _senza_null(valore: Any) -> Any:
+    """Toglie le chiavi a null (anche annidate): in una settimana sono un terzo del testo."""
+    if isinstance(valore, dict):
+        return {k: _senza_null(v) for k, v in valore.items() if v is not None}
+    if isinstance(valore, list):
+        return [_senza_null(v) for v in valore]
+    return valore
 
 
 def t_pasto(db: Session, user: User, args: dict):
@@ -418,8 +458,13 @@ TOOLS: dict[str, tuple[Callable, dict]] = {
     "settimana": _tool(
         t_settimana,
         "Il piano della settimana che contiene `data` (default questa): giorni (con day_id), "
-        "pasti, ricette, totali. Una settimana passata mai pianificata torna vuota.",
-        {"data": _DATA},
+        "pasti (meal_id, target, stato, piatto coi macro), totali. Una settimana passata mai "
+        "pianificata torna vuota. I flag a false non compaiono. Per ingredienti e "
+        "procedimento usa `pasto` o `ricetta`; `completo: true` dà tutti i campi.",
+        {
+            "data": _DATA,
+            "completo": {"type": "boolean", "description": "Tutti i campi di ogni pasto e ricetta"},
+        },
     ),
     "pasto": _tool(
         t_pasto, "Dettaglio completo di un pasto: ricetta, ingredienti, macro, target, stato.",
@@ -642,7 +687,9 @@ def _gestisci(db: Session, user: User, msg: Any) -> Optional[dict]:
             logger.exception("MCP: errore nello strumento %s", nome)
             db.rollback()
             return _rpc_ok(id_, _errore("Errore interno di DietAI, riprova."))
-        testo = json.dumps(risultato, ensure_ascii=False, default=str)
+        testo = json.dumps(
+            _senza_null(risultato), ensure_ascii=False, default=str, separators=(",", ":")
+        )
         return _rpc_ok(id_, {"content": [{"type": "text", "text": testo}]})
     if metodo in ("resources/list", "prompts/list"):
         chiave = metodo.split("/")[0]

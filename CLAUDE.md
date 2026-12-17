@@ -300,6 +300,9 @@ paragrafo nel documento, scrivendo anche cosa non andava con la versione di prim
 - Fuori dal ±10% (calorie o uno dei tre macro, con un minimo in grammi) si ritoccano le
   grammature delle tre leve (proteine, carboidrati, grassi), mai le altre righe, mai
   oltre i limiti. Le ricette dell'utente non si toccano.
+- L'etichetta di un prodotto (MCP `etichetta`, `recipes.apply_label`) scrive i suoi valori
+  per 100 g sull'anagrafica come correzione a mano (`composition_source = "utente"`) e
+  rifà subito i macro delle ricette dell'utente che lo usano, passate comprese.
 - La suite gira coi macro dichiarati (`macro_dichiarati` in `conftest.py`).
 - Fibre, zuccheri, saturi, alcol (g di etanolo) e caffeina seguono le stesse regole,
   ma **valore per valore** e con **NULL ≠ 0** (non si sa / non ce n'è). Zuccheri e

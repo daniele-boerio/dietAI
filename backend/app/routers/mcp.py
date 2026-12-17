@@ -42,7 +42,13 @@ from ..services import meals, planner
 from ..services.accounts import admin_user
 from ..services.ai_client import get_client
 from ..services.ownership import own_meal
-from ..services.recipes import edit_recipe, fork_recipe_for_meal, serialize_recipe, settle_recipe
+from ..services.recipes import (
+    apply_label,
+    edit_recipe,
+    fork_recipe_for_meal,
+    serialize_recipe,
+    settle_recipe,
+)
 from . import config as config_router
 from . import diet as diet_router
 from . import planning as planning_router
@@ -64,6 +70,8 @@ ISTRUZIONI = (
     "si è mangiato al posto del piatto previsto; `ho_mangiato_questo` riempie una casella vuota, "
     "`sostituisci_pasto` mette un piatto nuovo al posto di quello che c'è; `modifica_pasto` "
     "corregge ingredienti e grammature del piatto di un pasto; `svuota_pasto` lo toglie. "
+    "Con la foto o i numeri di un'etichetta usa `etichetta`: i valori per 100 g del prodotto "
+    "sostituiscono la stima e le ricette che lo usano si ricalcolano. "
     "Quelli con l'AI (`ho_mangiato_*`, `sostituisci_pasto`, `rigenera_pasto`) usano il modello e costano. "
     "Nelle risposte un campo che manca vale null (non si sa), mai 0."
 )
@@ -360,6 +368,29 @@ def t_modifica(db: Session, user: User, args: dict):
     return planning_router.get_meal(meal.id, user.id, db)
 
 
+_ETICHETTA_ARGOMENTI = {
+    "kcal": "kcal",
+    "proteine": "protein_g",
+    "carboidrati": "carbs_g",
+    "grassi": "fat_g",
+    "fibre": "fiber_g",
+    "zuccheri": "sugar_g",
+    "saturi": "saturated_fat_g",
+    "alcol": "alcohol_g",
+    "caffeina_mg": "caffeine_mg",
+    "grammi_per_unita": "grams_per_unit",
+}
+
+
+def t_etichetta(db: Session, user: User, args: dict):
+    """I valori per 100 g dell'etichetta di un prodotto: vedi `recipes.apply_label`."""
+    nome = (args.get("nome") or "").strip()
+    if len(nome) < 2:
+        raise ValueError("serve `nome`: il prodotto come compare fra gli ingredienti")
+    valori = {chiave: args.get(arg) for arg, chiave in _ETICHETTA_ARGOMENTI.items()}
+    return apply_label(db, user.id, nome, valori)
+
+
 def t_rigenera(db: Session, user: User, args: dict):
     meal, day, _week = own_meal(db, user.id, _int(args, "meal_id"))
     richiesta = (args.get("richiesta") or "").strip() or None
@@ -564,6 +595,35 @@ TOOLS: dict[str, tuple[Callable, dict]] = {
             },
         },
         ["meal_id"], SCRITTURA,
+    ),
+    "etichetta": _tool(
+        t_etichetta,
+        "I valori nutrizionali **per 100 g** dell'etichetta di un prodotto (es. dalla foto della "
+        "confezione) diventano la composizione di quell'ingrediente: da qui in avanti ogni "
+        "ricetta che lo usa conta coi numeri veri invece che con la stima del modello, e "
+        "le ricette già esistenti che lo usano si ricalcolano subito (anche nei giorni "
+        "passati). `nome` è l'ingrediente come compare nelle ricette (leggilo con `pasto`); "
+        "se il piatto è stato registrato con un nome diverso, correggi prima l'ingrediente "
+        "con `modifica_pasto` usando lo stesso `nome`. Usa il nome del prodotto preciso (con la "
+        "marca), non quello generico: l'anagrafica è condivisa fra gli account. Sale non serve. Restituisce le "
+        "ricette ricalcolate con le calorie di prima e di adesso.",
+        {
+            "nome": {"type": "string"},
+            "kcal": {"type": "number", "minimum": 0},
+            "proteine": {"type": "number", "minimum": 0},
+            "carboidrati": {"type": "number", "minimum": 0},
+            "grassi": {"type": "number", "minimum": 0},
+            "fibre": {"type": "number", "minimum": 0},
+            "zuccheri": {"type": "number", "minimum": 0, "description": "di cui zuccheri"},
+            "saturi": {"type": "number", "minimum": 0, "description": "di cui grassi saturi"},
+            "alcol": {"type": "number", "minimum": 0, "description": "g di etanolo"},
+            "caffeina_mg": {"type": "number", "minimum": 0},
+            "grammi_per_unita": {
+                "type": "number", "exclusiveMinimum": 0,
+                "description": "peso di un pezzo, per contarlo a unità",
+            },
+        },
+        ["nome", "kcal", "proteine", "carboidrati", "grassi"], SCRITTURA,
     ),
     "svuota_pasto": _tool(
         t_svuota,

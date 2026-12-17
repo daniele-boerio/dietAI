@@ -26,7 +26,8 @@ from ..models import DayPlan, Ingredient, PlannedMeal, Recipe, RecipeIngredient,
 from . import macros, prompts
 from .ai_client import AIError
 from .exclusions import check_recipe
-from .ingredients import get_or_create_ingredient
+from ..utils.composition import COMPOSITION
+from .ingredients import get_or_create_ingredient, load_rules, normalize_name
 
 _DIFFICULTIES = {"easy", "medium", "hard"}
 
@@ -928,3 +929,131 @@ def create_from_text(
             {"da_testo": True, "porzioni": portions}, ensure_ascii=False
         ),
     )
+
+
+# I valori di un'etichetta, per 100 g: (chiave dell'argomento, colonna dell'anagrafica).
+# I quattro macro servono tutti; gli altri si scrivono solo se l'etichetta li dice.
+ETICHETTA_MACRO = (
+    ("kcal", "kcal_100g"),
+    ("protein_g", "protein_100g"),
+    ("carbs_g", "carbs_100g"),
+    ("fat_g", "fat_100g"),
+)
+ETICHETTA_ALTRI = (
+    ("fiber_g", "fiber_100g"),
+    ("sugar_g", "sugar_100g"),
+    ("saturated_fat_g", "saturated_fat_100g"),
+    ("alcohol_g", "alcohol_100g"),
+    ("caffeine_mg", "caffeine_mg_100g"),
+)
+
+
+def apply_label(db: Session, user_id: int, name: str, values: dict) -> dict:
+    """I valori dell'etichetta di un prodotto diventano la sua composizione.
+
+    Il modello stima i prodotti confezionati a memoria: «roll al cacao» o «yogurt greco
+    alla frutta» pesavano 30–80 kcal meno del vero, e soprattutto i grassi. Con
+    l'etichetta il numero è quello stampato sul pacco: si scrive sull'anagrafica come
+    correzione a mano (`composition_source = "utente"`, che il seed e le stime del
+    modello non toccano più) e si rifanno subito i macro delle ricette dell'utente che
+    usano quel nome — passate comprese, perché è una correzione, non un piatto diverso.
+    Le ricette coi numeri scritti a mano (`nutrition_source == "utente"`) restano.
+
+    `values`: `kcal`, `protein_g`, `carbs_g`, `fat_g` obbligatori; `fiber_g`,
+    `sugar_g`, `saturated_fat_g`, `alcohol_g`, `caffeine_mg` e `grams_per_unit`
+    facoltativi (un valore che l'etichetta non dice resta quello che c'era).
+    """
+    try:
+        macro = [float(values[k]) for k, _ in ETICHETTA_MACRO]
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("servono kcal, proteine, carboidrati e grassi per 100 g")
+    altri = {}
+    for chiave, colonna in ETICHETTA_ALTRI:
+        if values.get(chiave) is not None:
+            valore = float(values[chiave])
+            if valore < 0:
+                raise ValueError(f"`{chiave}` non può essere negativo")
+            altri[colonna] = valore
+    # L'etichetta è di un prodotto, non di un alimento: la normalizzazione toglie
+    # alcune marche («pasta barilla» → «pasta»), e scriverla sulla voce generica del
+    # catalogo la cambierebbe per sempre (il seed non tocca ciò che è "utente") per
+    # tutti gli account. Si chiede il nome preciso.
+    clean = normalize_name(name, load_rules(db))
+    if not clean:
+        raise ValueError("serve il nome del prodotto")
+    if clean in COMPOSITION:
+        raise ValueError(
+            f"«{name}» diventa «{clean}», un alimento generico del catalogo condiviso da "
+            "tutti gli account: usa un nome che descriva il prodotto preciso (es. con il "
+            "tipo o la marca: «yogurt greco pesca e maracuja lidl»)"
+        )
+    esistente = db.query(Ingredient).filter(Ingredient.name == clean).first()
+
+    # I valori che l'etichetta non dice restano quelli di prima, ma solo se stanno
+    # ancora dentro i macro nuovi: uno zucchero stimato oltre i carboidrati
+    # dell'etichetta non si sa più, e diventa NULL.
+    for colonna, limite in (("sugar_100g", macro[2]), ("saturated_fat_100g", macro[3])):
+        if colonna in altri:
+            if altri[colonna] > limite:
+                raise ValueError("zuccheri e saturi non possono superare carboidrati e grassi")
+        elif esistente is not None and (getattr(esistente, colonna) or 0) > limite:
+            altri[colonna] = None
+    alcol = altri.get("alcohol_100g", getattr(esistente, "alcohol_100g", None))
+    if not macros.composizione_plausibile(macro, alcol):
+        raise ValueError(
+            "i valori non tornano: le kcal devono stare vicine a 4·proteine + 4·carboidrati "
+            "+ 9·grassi, e i tre macro insieme non oltre 100 g. Ricontrolla l'etichetta "
+            "(sono per 100 g?)"
+        )
+
+    ingredient = esistente or get_or_create_ingredient(db, name)
+    for (_, colonna), valore in zip(ETICHETTA_MACRO, macro):
+        setattr(ingredient, colonna, valore)
+    for colonna, valore in altri.items():
+        setattr(ingredient, colonna, valore)
+    if values.get("grams_per_unit"):
+        peso = float(values["grams_per_unit"])
+        if peso <= 0:
+            raise ValueError("`grams_per_unit` deve essere positivo")
+        ingredient.grams_per_unit = peso
+    ingredient.composition_source = "utente"
+    db.flush()
+
+    ricette = (
+        db.query(Recipe)
+        .join(RecipeIngredient, RecipeIngredient.recipe_id == Recipe.id)
+        .filter(Recipe.user_id == user_id, RecipeIngredient.ingredient_id == ingredient.id)
+        .distinct()
+        .all()
+    )
+    rifatte, saltate = [], []
+    for recipe in ricette:
+        if recipe.nutrition_source == "utente":
+            saltate.append({"id": recipe.id, "title": recipe.title})
+            continue
+        prima = recipe.calories
+        if recompute_nutrition(db, recipe, force=True):
+            rifatte.append({
+                "id": recipe.id,
+                "title": recipe.title,
+                "calories_before": prima,
+                "calories": recipe.calories,
+                "protein_g": recipe.protein_g,
+                "carbs_g": recipe.carbs_g,
+                "fat_g": recipe.fat_g,
+            })
+        else:
+            saltate.append({"id": recipe.id, "title": recipe.title})
+    db.commit()
+    return {
+        "ingredient": {
+            "id": ingredient.id,
+            "name": ingredient.name,
+            **{chiave: getattr(ingredient, colonna) for chiave, colonna in ETICHETTA_MACRO},
+            **{chiave: getattr(ingredient, colonna) for chiave, colonna in ETICHETTA_ALTRI},
+            "grams_per_unit": ingredient.grams_per_unit,
+            "composition_source": ingredient.composition_source,
+        },
+        "recipes_recomputed": rifatte,
+        "recipes_unchanged": saltate,
+    }

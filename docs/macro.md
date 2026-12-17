@@ -134,6 +134,28 @@ dichiarati, come per ogni ingrediente che non si sa contare. Allo stesso modo un
 cucchiaio di polvere non pesa come uno d'acqua (`_CUCCHIAIO_DI`: parmigiano 6 g,
 farina 9 g, zucchero 12 g). Guardia `test_fette_spicchi_e_cucchiai_pesano_il_giusto`.
 
+**Un prodotto confezionato si conta con la sua etichetta** (`recipes.apply_label`,
+strumento MCP `etichetta`). Per i confezionati la stima del modello sbagliava di
+decine di calorie, e soprattutto sui grassi: un roll al cacao Selex e uno yogurt greco
+intero alla frutta Lidl, registrati come colazione, venivano 422 kcal con 17 g di grassi
+contro le 459 kcal e 25 g dell'etichetta. Ora i valori per 100 g della confezione
+(kcal e tre macro obbligatori, fibre, zuccheri, saturi, alcol e caffeina se ci sono)
+si scrivono sulla riga dell'anagrafica come correzione a mano
+(`composition_source = "utente"`: il seed e le stime non li toccano più) e le ricette
+dell'utente che usano quel nome si ricalcolano subito, anche nel passato, perché è una
+correzione e non un piatto diverso; healthAI li riceve dal suo giro. Le ricette coi
+numeri scritti a mano restano, e una ricetta con un altro ingrediente ancora senza
+composizione resta coi numeri di prima. I valori passano gli stessi controlli delle
+stime (`composizione_plausibile`, zuccheri e saturi dentro carboidrati e grassi): un
+«38,5 kcal» letto per porzione invece che per 100 g si rifiuta. Un valore che
+l'etichetta non dice resta quello di prima solo se sta dentro i macro nuovi, altrimenti
+diventa NULL. E l'etichetta non va mai su un alimento generico del catalogo: la
+normalizzazione toglie alcune marche («pasta barilla» → «pasta»), e l'etichetta di una
+pasta proteica sulla riga condivisa «pasta» sarebbe rimasta per sempre e per tutti gli
+account, perché il seed non tocca ciò che è "utente"; si chiede il nome del prodotto
+preciso. Guardia in
+`tests/test_etichetta.py`.
+
 **Una composizione stimata dal modello deve tornare** (`composizione_plausibile`). Gli
 ingredienti fuori catalogo imparano la composizione da una stima del modello
 (`composition_source="ai"`), e finisce nell'anagrafica condivisa. Prima si scartavano

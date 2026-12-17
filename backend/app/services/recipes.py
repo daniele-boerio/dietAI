@@ -26,7 +26,8 @@ from ..models import DayPlan, Ingredient, PlannedMeal, Recipe, RecipeIngredient,
 from . import macros, prompts
 from .ai_client import AIError
 from .exclusions import check_recipe
-from .ingredients import get_or_create_ingredient
+from ..utils.composition import COMPOSITION
+from .ingredients import get_or_create_ingredient, load_rules, normalize_name
 
 _DIFFICULTIES = {"easy", "medium", "hard"}
 
@@ -973,16 +974,39 @@ def apply_label(db: Session, user_id: int, name: str, values: dict) -> dict:
             if valore < 0:
                 raise ValueError(f"`{chiave}` non può essere negativo")
             altri[colonna] = valore
-    if not macros.composizione_plausibile(macro, altri.get("alcohol_100g")):
+    # L'etichetta è di un prodotto, non di un alimento: la normalizzazione toglie
+    # alcune marche («pasta barilla» → «pasta»), e scriverla sulla voce generica del
+    # catalogo la cambierebbe per sempre (il seed non tocca ciò che è "utente") per
+    # tutti gli account. Si chiede il nome preciso.
+    clean = normalize_name(name, load_rules(db))
+    if not clean:
+        raise ValueError("serve il nome del prodotto")
+    if clean in COMPOSITION:
+        raise ValueError(
+            f"«{name}» diventa «{clean}», un alimento generico del catalogo condiviso da "
+            "tutti gli account: usa un nome che descriva il prodotto preciso (es. con il "
+            "tipo o la marca: «yogurt greco pesca e maracuja lidl»)"
+        )
+    esistente = db.query(Ingredient).filter(Ingredient.name == clean).first()
+
+    # I valori che l'etichetta non dice restano quelli di prima, ma solo se stanno
+    # ancora dentro i macro nuovi: uno zucchero stimato oltre i carboidrati
+    # dell'etichetta non si sa più, e diventa NULL.
+    for colonna, limite in (("sugar_100g", macro[2]), ("saturated_fat_100g", macro[3])):
+        if colonna in altri:
+            if altri[colonna] > limite:
+                raise ValueError("zuccheri e saturi non possono superare carboidrati e grassi")
+        elif esistente is not None and (getattr(esistente, colonna) or 0) > limite:
+            altri[colonna] = None
+    alcol = altri.get("alcohol_100g", getattr(esistente, "alcohol_100g", None))
+    if not macros.composizione_plausibile(macro, alcol):
         raise ValueError(
             "i valori non tornano: le kcal devono stare vicine a 4·proteine + 4·carboidrati "
             "+ 9·grassi, e i tre macro insieme non oltre 100 g. Ricontrolla l'etichetta "
             "(sono per 100 g?)"
         )
-    if altri.get("sugar_100g", 0) > macro[2] or altri.get("saturated_fat_100g", 0) > macro[3]:
-        raise ValueError("zuccheri e saturi non possono superare carboidrati e grassi")
 
-    ingredient = get_or_create_ingredient(db, name)
+    ingredient = esistente or get_or_create_ingredient(db, name)
     for (_, colonna), valore in zip(ETICHETTA_MACRO, macro):
         setattr(ingredient, colonna, valore)
     for colonna, valore in altri.items():

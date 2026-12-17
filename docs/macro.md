@@ -147,7 +147,13 @@ correzione e non un piatto diverso; healthAI li riceve dal suo giro. Le ricette 
 numeri scritti a mano restano, e una ricetta con un altro ingrediente ancora senza
 composizione resta coi numeri di prima. I valori passano gli stessi controlli delle
 stime (`composizione_plausibile`, zuccheri e saturi dentro carboidrati e grassi): un
-«38,5 kcal» letto per porzione invece che per 100 g si rifiuta. Guardia in
+«38,5 kcal» letto per porzione invece che per 100 g si rifiuta. Un valore che
+l'etichetta non dice resta quello di prima solo se sta dentro i macro nuovi, altrimenti
+diventa NULL. E l'etichetta non va mai su un alimento generico del catalogo: la
+normalizzazione toglie alcune marche («pasta barilla» → «pasta»), e l'etichetta di una
+pasta proteica sulla riga condivisa «pasta» sarebbe rimasta per sempre e per tutti gli
+account, perché il seed non tocca ciò che è "utente"; si chiede il nome del prodotto
+preciso. Guardia in
 `tests/test_etichetta.py`.
 
 **Una composizione stimata dal modello deve tornare** (`composizione_plausibile`). Gli

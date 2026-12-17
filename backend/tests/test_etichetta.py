@@ -50,11 +50,33 @@ def test_le_ricette_che_lo_usano_si_ricalcolano(db, client):
     assert esito["ingredient"]["composition_source"] == "utente"
 
 
+@pytest.mark.parametrize("nome", ["pasta", "Pasta Barilla"])
+def test_un_alimento_generico_del_catalogo_non_si_tocca(db, client, nome):
+    """L'anagrafica è condivisa e il seed non riscrive ciò che è "utente": l'etichetta
+    di una pasta proteica sulla riga «pasta» varrebbe per sempre, per tutti."""
+    with pytest.raises(ValueError, match="generico"):
+        apply_label(db, 1, nome, {"kcal": 360, "protein_g": 25, "carbs_g": 55, "fat_g": 2})
+    pasta = db.query(Ingredient).filter_by(name="pasta").first()
+    assert pasta is None or pasta.composition_source != "utente"
+
+
 def test_il_seed_non_la_riscrive(db, client):
-    apply_label(db, 1, "pasta", {"kcal": 350, "protein_g": 12, "carbs_g": 72, "fat_g": 1.5})
-    pasta = db.query(Ingredient).filter_by(name="pasta").one()
-    assert apply_catalog_composition(pasta) is False
-    assert pasta.kcal_100g == 350
+    apply_label(db, 1, "roll al cacao selex", ROLL)
+    roll = db.query(Ingredient).filter_by(name="roll al cacao selex").one()
+    roll.name = "pasta"  # come se un giorno entrasse nel catalogo
+    assert apply_catalog_composition(roll) is False
+    assert roll.kcal_100g == 385
+
+
+def test_un_valore_vecchio_fuori_dai_macro_nuovi_non_si_tiene(db, client):
+    from app.services.ingredients import get_or_create_ingredient
+
+    roll = get_or_create_ingredient(db, "roll al cacao selex")
+    roll.sugar_100g, roll.saturated_fat_100g, roll.fiber_100g = 60.0, 3.0, 2.0
+    apply_label(db, 1, "roll al cacao selex",
+                {"kcal": 385, "protein_g": 6.2, "carbs_g": 51, "fat_g": 17})
+    assert roll.sugar_100g is None  # 60 g di zuccheri in 51 di carboidrati: non si sa più
+    assert roll.saturated_fat_100g == 3.0 and roll.fiber_100g == 2.0
 
 
 def test_finche_manca_un_ingrediente_il_conto_non_si_chiude(db, client):
